@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Continue a Claude Code desktop session under a different account.
+
+The Claude desktop app keeps one session list per account, but every
+conversation is saved in one shared folder. This tool reads the lists of all
+accounts used on this Mac and hands the session you pick to Claude Code's own
+`claude --desktop --resume <id>`. It never writes to the app's files.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+__version__ = "0.1.0"
+
+TAIL_BYTES = 2 * 1024 * 1024
+BUSY_SECONDS = 120
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+
+
+def lists_dir():
+    return os.environ.get("CLAUDE_CARRY_LISTS") or os.path.expanduser(
+        "~/Library/Application Support/Claude/claude-code-sessions")
+
+
+def config_dir():
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def clean(text):
+    """Drop control characters, so a title can't send codes to the terminal."""
+    return CONTROL.sub(" ", str(text or "")).strip()
+
+
+def current_account():
+    """(account, organization) the terminal is signed in to, or None."""
+    custom = os.environ.get("CLAUDE_CONFIG_DIR")
+    path = os.path.join(custom, ".claude.json") if custom else os.path.expanduser("~/.claude.json")
+    who = read_json(path).get("oauthAccount") or {}
+    pair = (who.get("accountUuid"), who.get("organizationUuid"))
+    return pair if all(pair) else None
+
+
+def load_sessions(archived=False):
+    transcripts = {}
+    for path in glob.glob(os.path.join(glob.escape(config_dir()), "projects", "*", "*.jsonl")):
+        transcripts[os.path.basename(path)[:-6]] = path
+    here = current_account()
+    found = {}
+    for path in glob.glob(os.path.join(glob.escape(lists_dir()), "*", "*", "local_*.json")):
+        d = read_json(path)
+        sid = d.get("cliSessionId")
+        if not isinstance(sid, str) or sid not in transcripts:
+            continue
+        org_dir = os.path.dirname(path)
+        account = (os.path.basename(os.path.dirname(org_dir)), os.path.basename(org_dir))
+        if d.get("isArchived") and not archived:
+            continue
+        active = d.get("lastActivityAt")
+        row = {
+            "id": sid,
+            "title": clean(d.get("title")) or "Untitled",
+            "folder": d.get("cwd") or "",
+            "last_active": active / 1000 if isinstance(active, (int, float)) else 0,
+            "hit_limit": bool(re.search(r"hit your .*limit", str(d.get("error") or ""))),
+            "here": account == here,
+            "transcript": transcripts[sid],
+        }
+        old = found.get(sid)
+        if old:
+            # One conversation can be listed under several accounts.
+            row["here"] = row["here"] or old["here"]
+            if old["last_active"] > row["last_active"]:
+                old["here"] = row["here"]
+                continue
+        found[sid] = row
+    return sorted(found.values(), key=lambda r: r["last_active"], reverse=True)
+
+
+def contains(path, needle):
+    """True if any user or assistant message contains needle, ignoring case."""
+    return any(needle in text.lower() for _, text in messages(path))
+
+
+def messages(path, tail=None):
+    """Yield (role, text) for each message, optionally from the file's end only."""
+    try:
+        f = open(path, "rb")
+    except OSError:
+        return
+    with f:
+        if tail and os.path.getsize(path) > tail:
+            f.seek(-tail, os.SEEK_END)
+            f.readline()
+        for line in f:
+            if b'"type":"user"' not in line and b'"type":"assistant"' not in line \
+                    and b'"type": "user"' not in line and b'"type": "assistant"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(d, dict) or d.get("type") not in ("user", "assistant") \
+                    or d.get("isMeta") or d.get("isSidechain"):
+                continue
+            body = (d.get("message") or {}).get("content")
+            if isinstance(body, list):
+                body = "\n".join(p.get("text") or "" for p in body
+                                 if isinstance(p, dict) and p.get("type") == "text")
+            if isinstance(body, str) and body.strip() and not body.lstrip().startswith("<"):
+                yield d["type"], body.strip()
+
+
+def preview(row, count=6):
+    lines = [row["title"], row["folder"], ""]
+    for role, text in list(messages(row["transcript"], TAIL_BYTES))[-count:]:
+        text = clean(text)
+        lines.append(("You: " if role == "user" else "Claude: ")
+                     + (text[:400] + "..." if len(text) > 400 else text))
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def describe(row):
+    when = time.strftime("%d %b %Y %H:%M", time.localtime(row["last_active"]))
+    marks = [m for m, on in (("hit limit", row["hit_limit"]), ("already here", row["here"])) if on]
+    title = row["title"] if len(row["title"]) <= 50 else row["title"][:47] + "..."
+    return "{}  {:<50}  {}{}".format(
+        when, title, clean(os.path.basename(row["folder"])),
+        "  [" + ", ".join(marks) + "]" if marks else "")
+
+
+def pick_with_fzf(rows):
+    command = "{} {} --preview-id {{1}}".format(
+        shlex.quote(sys.executable), shlex.quote(os.path.abspath(__file__)))
+    result = subprocess.run(
+        ["fzf", "--delimiter=\t", "--with-nth=2..", "--no-sort", "--layout=reverse",
+         "--prompt=Open session> ", "--preview=" + command, "--preview-window=down,50%,wrap"],
+        input="\n".join(r["id"] + "\t" + describe(r) for r in rows),
+        stdout=subprocess.PIPE, encoding="utf-8")
+    sid = result.stdout.split("\t")[0].strip()
+    return next((r for r in rows if r["id"] == sid), None)
+
+
+def pick_with_numbers(rows):
+    print_rows(rows)
+    while True:
+        try:
+            answer = input("\nNumber to open, p and a number to preview, Enter to cancel: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        if not answer:
+            return None
+        match = re.match(r"^(p?)\s*([0-9]+)$", answer)
+        if not match or not 1 <= int(match.group(2)) <= len(rows):
+            print("Not a number from the list.")
+            continue
+        row = rows[int(match.group(2)) - 1]
+        if not match.group(1):
+            return row
+        print("\n" + preview(row))
+
+
+def print_rows(rows):
+    for i, row in enumerate(rows, 1):
+        print("{:>3}  {}".format(i, describe(row)))
+
+
+def open_session(row, terminal=False, dry_run=False):
+    command = ["claude"] + ([] if terminal else ["--desktop"]) + ["--resume", row["id"]]
+    if dry_run:
+        print("cd {} && {}".format(shlex.quote(row["folder"]), " ".join(command)))
+        return
+    if not os.path.isdir(row["folder"]):
+        sys.exit("This session's folder no longer exists: " + clean(row["folder"]))
+    if not shutil.which("claude"):
+        sys.exit("The claude command isn't installed. See https://code.claude.com/docs")
+    if not current_account():
+        sys.exit("The terminal isn't signed in to Claude. Run: claude auth login")
+    if time.time() - os.path.getmtime(row["transcript"]) < BUSY_SECONDS:
+        print("This conversation changed in the last two minutes, so it may still be running elsewhere.")
+        try:
+            if input("Open it anyway? [y/N] ").strip().lower() not in ("y", "yes"):
+                return
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+    os.chdir(row["folder"])
+    sys.stdout.flush()
+    os.execvp("claude", command)
+
+
+def positive(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
+def parse(argv):
+    p = argparse.ArgumentParser(
+        prog="claude-carry",
+        description="Continue a Claude Code desktop session under a different account.")
+    p.add_argument("words", nargs="*", help="only sessions whose title or folder has all these words")
+    p.add_argument("-s", "--search", metavar="TEXT", help="only sessions whose messages contain TEXT")
+    p.add_argument("-d", "--days", type=positive, help="only sessions active in the last DAYS days")
+    p.add_argument("-n", "--limit", type=positive, default=25, help="how many to show (default 25)")
+    p.add_argument("--limited", action="store_true", help="only sessions that stopped at a usage limit")
+    p.add_argument("--elsewhere", action="store_true", help="hide sessions this account already lists")
+    p.add_argument("--archived", action="store_true", help="include archived sessions")
+    p.add_argument("--terminal", action="store_true", help="continue in the terminal, not the desktop app")
+    p.add_argument("--no-fzf", action="store_true", help="use the numbered list even if fzf is installed")
+    p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
+    p.add_argument("--list", action="store_true", help="print the list and exit")
+    p.add_argument("--json", action="store_true", help="print the list as JSON and exit")
+    p.add_argument("--version", action="version", version=__version__)
+    p.add_argument("--preview-id", help=argparse.SUPPRESS)
+    return p.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse(argv)
+    rows = load_sessions(args.archived or bool(args.preview_id))
+    if args.preview_id:
+        print(next((preview(r) for r in rows if r["id"] == args.preview_id), "Not found."))
+        return
+    words = [w.lower() for w in args.words]
+    rows = [r for r in rows
+            if all(w in (r["title"] + " " + r["folder"]).lower() for w in words)
+            and (not args.days or r["last_active"] >= time.time() - args.days * 86400)
+            and (not args.limited or r["hit_limit"])
+            and (not args.elsewhere or not r["here"])]
+    if args.search:
+        rows = [r for r in rows if contains(r["transcript"], args.search.lower())]
+    hidden = max(0, len(rows) - args.limit)
+    rows = rows[:args.limit]
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        sys.exit("No matching sessions." if os.path.isdir(lists_dir())
+                 else "No Claude desktop session lists found in " + lists_dir())
+    if args.list:
+        print_rows(rows)
+    else:
+        use_fzf = shutil.which("fzf") and not args.no_fzf and sys.stdin.isatty()
+        row = pick_with_fzf(rows) if use_fzf else pick_with_numbers(rows)
+        if row:
+            open_session(row, args.terminal, args.dry_run)
+    if hidden and args.list:
+        print("{} more not shown. Use -n to show more.".format(hidden))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        os._exit(0)

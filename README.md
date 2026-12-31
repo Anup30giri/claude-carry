@@ -1,0 +1,91 @@
+# claude-carry
+
+Hit your usage limit in the Claude desktop app? Switch to your other account and
+carry on with the same Claude Code conversation.
+
+The desktop app shows each account only its own sessions, so the sidebar looks
+empty after you switch. The conversations are still on your Mac. `claude-carry`
+lists the sessions from every account you've used there and opens the one you
+pick under the account you're signed in to now.
+
+This is an unofficial tool. It isn't made or supported by Anthropic.
+
+## Requirements
+
+- macOS with the Claude desktop app
+- Claude Code 2.1.285 or later (`claude --version`)
+- Python 3.9 or later
+- Optional: [fzf](https://github.com/junegunn/fzf), for a searchable list with previews
+
+## Install
+
+From a copy of this repository:
+
+```bash
+./install.sh
+```
+
+This copies one file to `~/.local/bin/claude-carry`. To uninstall, delete that file.
+
+## Use
+
+1. Switch accounts in the desktop app.
+2. Sign the terminal in to the same account. It has its own sign-in:
+   ```bash
+   claude auth login
+   ```
+3. Pick a session:
+   ```bash
+   claude-carry
+   ```
+
+Add words to narrow the list by title or folder, such as `claude-carry shop checkout`.
+
+| Option | What it does |
+| --- | --- |
+| `-s TEXT`, `--search TEXT` | Only sessions whose messages contain the text |
+| `-d N`, `--days N` | Only sessions active in the last N days |
+| `-n N`, `--limit N` | Show up to N sessions (default 25) |
+| `--limited` | Only sessions that stopped at a usage limit |
+| `--elsewhere` | Hide sessions the current account already lists |
+| `--archived` | Include archived sessions |
+| `--terminal` | Continue in the terminal, not the desktop app |
+| `--no-fzf` | Use the numbered list even if fzf is installed |
+| `--dry-run` | Print the command instead of running it |
+| `--list`, `--json` | Print the list and exit |
+
+In the numbered list, type `p 3` to preview session 3 before you open it.
+
+## How it works
+
+- Conversations are saved in `~/.claude/projects`, whichever account you used.
+- The desktop app keeps a separate list of sessions for each account in
+  `~/Library/Application Support/Claude/claude-code-sessions`.
+- `claude-carry` reads those lists, then runs Claude Code's own
+  `claude --desktop --resume <id>`. The app adds the session to your current sidebar.
+
+It never writes to the app's files, never reads passwords or sign-in tokens, and
+makes no network requests of its own. It reads `~/.claude.json` only to see which
+account is signed in.
+
+## Good to know
+
+- Both accounts use the same saved conversation, so don't run it from both at once.
+  The tool asks first if a conversation changed in the last two minutes.
+- When you continue a conversation, its contents are sent to Claude under the new
+  account. Check that this is allowed before moving work between a company account
+  and a personal one.
+- Connectors may need to be set up again under the new account.
+- The app's list format isn't documented, so an app update could break this tool.
+  `claude --resume` in the project folder would still find your conversations.
+- It only finds sessions saved on this Mac, not cloud or SSH sessions.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+## License
+
+MIT
