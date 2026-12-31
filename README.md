@@ -75,6 +75,11 @@ account is signed in.
 - When you continue a conversation, its contents are sent to Claude under the new
   account. Check that this is allowed before moving work between a company account
   and a personal one.
+- If the accounts belong to different organizations, Claude can't use its earlier
+  [thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking)
+  from the conversation. Your messages and files are unaffected, but the next replies
+  may be slower and use more tokens, most noticeably in long sessions. The thinking
+  isn't deleted: it works again when you resume under the original organization.
 - Connectors may need to be set up again under the new account.
 - The app's list format isn't documented, so an app update could break this tool.
   `claude --resume` in the project folder would still find your conversations.
