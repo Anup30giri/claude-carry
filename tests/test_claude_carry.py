@@ -87,7 +87,9 @@ class Case(unittest.TestCase):
         self.assertEqual(self.ids("alrets"), ["a"])
         self.assertEqual(self.ids("paymnt", "order"), ["b"])
         self.assertEqual(self.ids("zebra"), [])
-        self.assertEqual(self.ids("xx"), [])
+        # Too short to guess at. The accent keeps it from matching the random temp folder.
+        self.session("short", title="ébc tool")
+        self.assertEqual(self.ids("éc"), [])
         self.assertIn("Closest sessions", self.run_tool("--list", "alrets").stdout)
         self.session("d", title="Staf notes")
         self.assertEqual(self.ids("staf", "notes"), ["d"])
