@@ -1,12 +1,17 @@
-# claude-carry
+# claude-carry: continue Claude Code desktop sessions after switching accounts
 
-Hit your usage limit in the Claude desktop app? Switch to your other account and
-carry on with the same Claude Code conversation.
+**Claude desktop sessions missing after you switched accounts?** They're still on your
+Mac. `claude-carry` finds the Claude Code sessions from every account you've used there
+and opens the one you pick under the account you're signed in to now.
 
-The desktop app shows each account only its own sessions, so the sidebar looks
-empty after you switch. The conversations are still on your Mac. `claude-carry`
-lists the sessions from every account you've used there and opens the one you
-pick under the account you're signed in to now.
+It's useful when you hit a usage limit and want to resume the same conversation on
+your other Claude account, or when the Code tab's sidebar is empty after you sign in
+with a different one.
+
+- **Finds sessions fast:** fuzzy search by title or folder, or search inside messages
+- **Works by asking Claude:** includes an optional skill, so you don't have to remember the command
+- **Leaves the app's data alone:** only reads its session lists, and Claude Code does the opening
+- **One small Python file:** nothing else to install
 
 This is an unofficial tool. It isn't made or supported by Anthropic.
 
@@ -19,9 +24,9 @@ This is an unofficial tool. It isn't made or supported by Anthropic.
 
 ## Install
 
-From a copy of this repository:
-
 ```bash
+git clone https://github.com/Anup30giri/claude-carry.git
+cd claude-carry
 ./install.sh
 ```
 
