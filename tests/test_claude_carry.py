@@ -80,6 +80,31 @@ class Case(unittest.TestCase):
         self.assertEqual(self.ids("--limited"), ["beta"])
         self.assertEqual(self.ids("-n", "1"), ["alpha"])
 
+    def test_fuzzy_words(self):
+        self.session("a", title="Staff alerts failing")
+        self.session("b", title="Order details payment")
+        self.session("c", title="Staff rota")
+        self.assertEqual(self.ids("alrets"), ["a"])
+        self.assertEqual(self.ids("paymnt", "order"), ["b"])
+        self.assertEqual(self.ids("zebra"), [])
+        self.assertEqual(self.ids("xx"), [])
+        self.assertIn("Closest sessions", self.run_tool("--list", "alrets").stdout)
+        self.session("d", title="Staf notes")
+        self.assertEqual(self.ids("staf", "notes"), ["d"])
+        self.assertNotIn("Closest", self.run_tool("--list", "staff").stdout)
+
+    def test_searching_from_the_numbered_list(self):
+        self.session("a", title="Staff alerts failing", age=100000)
+        self.session("b", title="Order details payment")
+        out = self.run_tool("-n", "1", input="alrets\n1\n").stdout
+        self.assertIn("1 more not shown", out)
+        self.assertIn("--resume a", out)
+        self.assertNotIn("RAN", self.run_tool("-n", "1", input="2\n").stdout)
+
+    def test_labels_come_before_the_title(self):
+        self.session("a", account="new", title="My title", error="You've hit your 5-hour limit")
+        self.assertRegex(self.run_tool("--list").stdout, r"\[here, limit\] My title  \(my shop\)")
+
     def test_same_conversation_in_two_accounts_is_one_row(self):
         self.session("both", account="old", age=100)
         self.session("both", account="new", age=5000)

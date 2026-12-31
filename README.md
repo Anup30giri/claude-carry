@@ -40,12 +40,20 @@ This copies one file to `~/.local/bin/claude-carry`. To uninstall, delete that f
    ```
 
 Add words to narrow the list by title or folder, such as `claude-carry shop checkout`.
+If nothing matches exactly, it shows the closest sessions, so `chekout` still works.
+
+With fzf, type in the picker to search as you go. It's fuzzy: `ordpay` finds "Order
+details payment", and the best match comes first. Without fzf, type words at the
+prompt to search the list.
+
+`[here]` means the current account already lists the session. `[limit]` means it
+stopped at a usage limit.
 
 | Option | What it does |
 | --- | --- |
-| `-s TEXT`, `--search TEXT` | Only sessions whose messages contain the text |
+| `-s TEXT`, `--search TEXT` | Only sessions whose messages contain the exact text |
 | `-d N`, `--days N` | Only sessions active in the last N days |
-| `-n N`, `--limit N` | Show up to N sessions (default 25) |
+| `-n N`, `--limit N` | Show up to N sessions (default 25, or all in the fzf picker) |
 | `--limited` | Only sessions that stopped at a usage limit |
 | `--elsewhere` | Hide sessions the current account already lists |
 | `--archived` | Include archived sessions |

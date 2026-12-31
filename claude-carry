@@ -7,6 +7,7 @@ accounts used on this Mac and hands the session you pick to Claude Code's own
 `claude --desktop --resume <id>`. It never writes to the app's files.
 """
 import argparse
+import difflib
 import glob
 import json
 import os
@@ -17,10 +18,12 @@ import subprocess
 import sys
 import time
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 TAIL_BYTES = 2 * 1024 * 1024
 BUSY_SECONDS = 120
+SHOWN = 25
+CLOSE_ENOUGH = 0.75
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
 
@@ -136,20 +139,40 @@ def preview(row, count=6):
     return "\n".join(lines).rstrip()
 
 
+def match_words(rows, words):
+    """(rows, exact). Typos are only tolerated when nothing matches exactly."""
+    words = [w.lower() for w in words]
+
+    def exact(row, word):
+        return word in (row["title"] + " " + row["folder"]).lower()
+
+    def close(row, word):
+        if len(word) < 3:
+            return False
+        parts = re.findall(r"\w+", (row["title"] + " " + os.path.basename(row["folder"])).lower())
+        return bool(difflib.get_close_matches(word, parts, n=1, cutoff=CLOSE_ENOUGH))
+
+    found = [r for r in rows if all(exact(r, w) for w in words)]
+    if found:
+        return found, True
+    return [r for r in rows if all(exact(r, w) or close(r, w) for w in words)], False
+
+
 def describe(row):
-    when = time.strftime("%d %b %Y %H:%M", time.localtime(row["last_active"]))
-    marks = [m for m, on in (("hit limit", row["hit_limit"]), ("already here", row["here"])) if on]
-    title = row["title"] if len(row["title"]) <= 50 else row["title"][:47] + "..."
-    return "{}  {:<50}  {}{}".format(
-        when, title, clean(os.path.basename(row["folder"])),
-        "  [" + ", ".join(marks) + "]" if marks else "")
+    """One line, with the labels before the title so a narrow window can't hide them."""
+    then = time.localtime(row["last_active"])
+    this_year = then.tm_year == time.localtime().tm_year
+    when = time.strftime("%d %b %H:%M" if this_year else "%d %b %Y ", then)
+    marks = [m for m, on in (("here", row["here"]), ("limit", row["hit_limit"])) if on]
+    label = "[" + ", ".join(marks) + "] " if marks else ""
+    return "{}  {}{}  ({})".format(when, label, row["title"], clean(os.path.basename(row["folder"])))
 
 
 def pick_with_fzf(rows):
     command = "{} {} --preview-id {{1}}".format(
         shlex.quote(sys.executable), shlex.quote(os.path.abspath(__file__)))
     result = subprocess.run(
-        ["fzf", "--delimiter=\t", "--with-nth=2..", "--no-sort", "--layout=reverse",
+        ["fzf", "--delimiter=\t", "--with-nth=2..", "--tiebreak=index", "--layout=reverse",
          "--prompt=Open session> ", "--preview=" + command, "--preview-window=down,50%,wrap"],
         input="\n".join(r["id"] + "\t" + describe(r) for r in rows),
         stdout=subprocess.PIPE, encoding="utf-8")
@@ -157,18 +180,29 @@ def pick_with_fzf(rows):
     return next((r for r in rows if r["id"] == sid), None)
 
 
-def pick_with_numbers(rows):
-    print_rows(rows)
+def pick_with_numbers(all_rows, limit):
+    rows = all_rows
+    print_rows(rows, limit)
     while True:
         try:
-            answer = input("\nNumber to open, p and a number to preview, Enter to cancel: ").strip()
+            answer = input("\nNumber to open, p and a number to preview, words to search, "
+                           "Enter to cancel: ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return None
         if not answer:
             return None
         match = re.match(r"^(p?)\s*([0-9]+)$", answer)
-        if not match or not 1 <= int(match.group(2)) <= len(rows):
+        if not match:
+            found, exact = match_words(all_rows, answer.split())
+            if found:
+                rows = found
+                print("" if exact else "\nNo exact match. Closest sessions:")
+                print_rows(rows, limit)
+            else:
+                print("No matching sessions.")
+            continue
+        if not 1 <= int(match.group(2)) <= min(limit, len(rows)):
             print("Not a number from the list.")
             continue
         row = rows[int(match.group(2)) - 1]
@@ -177,9 +211,11 @@ def pick_with_numbers(rows):
         print("\n" + preview(row))
 
 
-def print_rows(rows):
-    for i, row in enumerate(rows, 1):
+def print_rows(rows, limit):
+    for i, row in enumerate(rows[:limit], 1):
         print("{:>3}  {}".format(i, describe(row)))
+    if len(rows) > limit:
+        print("{} more not shown. Use -n to show more.".format(len(rows) - limit))
 
 
 def open_session(row, terminal=False, dry_run=False):
@@ -217,10 +253,12 @@ def parse(argv):
     p = argparse.ArgumentParser(
         prog="claude-carry",
         description="Continue a Claude Code desktop session under a different account.")
-    p.add_argument("words", nargs="*", help="only sessions whose title or folder has all these words")
+    p.add_argument("words", nargs="*", help="only sessions whose title or folder has all these words; "
+                        "small typos are fine")
     p.add_argument("-s", "--search", metavar="TEXT", help="only sessions whose messages contain TEXT")
     p.add_argument("-d", "--days", type=positive, help="only sessions active in the last DAYS days")
-    p.add_argument("-n", "--limit", type=positive, default=25, help="how many to show (default 25)")
+    p.add_argument("-n", "--limit", type=positive,
+                   help="how many to show (default {}, or all in the fzf picker)".format(SHOWN))
     p.add_argument("--limited", action="store_true", help="only sessions that stopped at a usage limit")
     p.add_argument("--elsewhere", action="store_true", help="hide sessions this account already lists")
     p.add_argument("--archived", action="store_true", help="include archived sessions")
@@ -240,31 +278,31 @@ def main(argv=None):
     if args.preview_id:
         print(next((preview(r) for r in rows if r["id"] == args.preview_id), "Not found."))
         return
-    words = [w.lower() for w in args.words]
     rows = [r for r in rows
-            if all(w in (r["title"] + " " + r["folder"]).lower() for w in words)
-            and (not args.days or r["last_active"] >= time.time() - args.days * 86400)
+            if (not args.days or r["last_active"] >= time.time() - args.days * 86400)
             and (not args.limited or r["hit_limit"])
             and (not args.elsewhere or not r["here"])]
     if args.search:
         rows = [r for r in rows if contains(r["transcript"], args.search.lower())]
-    hidden = max(0, len(rows) - args.limit)
-    rows = rows[:args.limit]
+    rows, exact = match_words(rows, args.words)
+    limit = args.limit or SHOWN
     if args.json:
-        print(json.dumps(rows, indent=2))
+        print(json.dumps(rows[:limit], indent=2))
         return
     if not rows:
         sys.exit("No matching sessions." if os.path.isdir(lists_dir())
                  else "No Claude desktop session lists found in " + lists_dir())
+    if not exact:
+        print("No exact match. Closest sessions:")
     if args.list:
-        print_rows(rows)
+        print_rows(rows, limit)
+        return
+    if shutil.which("fzf") and not args.no_fzf and sys.stdin.isatty():
+        row = pick_with_fzf(rows[:args.limit])
     else:
-        use_fzf = shutil.which("fzf") and not args.no_fzf and sys.stdin.isatty()
-        row = pick_with_fzf(rows) if use_fzf else pick_with_numbers(rows)
-        if row:
-            open_session(row, args.terminal, args.dry_run)
-    if hidden and args.list:
-        print("{} more not shown. Use -n to show more.".format(hidden))
+        row = pick_with_numbers(rows, limit)
+    if row:
+        open_session(row, args.terminal, args.dry_run)
 
 
 if __name__ == "__main__":
