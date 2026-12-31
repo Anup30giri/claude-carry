@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 TAIL_BYTES = 2 * 1024 * 1024
 BUSY_SECONDS = 120
@@ -262,6 +262,7 @@ def parse(argv):
     p.add_argument("--limited", action="store_true", help="only sessions that stopped at a usage limit")
     p.add_argument("--elsewhere", action="store_true", help="hide sessions this account already lists")
     p.add_argument("--archived", action="store_true", help="include archived sessions")
+    p.add_argument("--open", metavar="ID", help="open the session with this ID, without the picker")
     p.add_argument("--terminal", action="store_true", help="continue in the terminal, not the desktop app")
     p.add_argument("--no-fzf", action="store_true", help="use the numbered list even if fzf is installed")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
@@ -274,9 +275,15 @@ def parse(argv):
 
 def main(argv=None):
     args = parse(argv)
-    rows = load_sessions(args.archived or bool(args.preview_id))
+    rows = load_sessions(args.archived or bool(args.preview_id or args.open))
     if args.preview_id:
         print(next((preview(r) for r in rows if r["id"] == args.preview_id), "Not found."))
+        return
+    if args.open:
+        row = next((r for r in rows if r["id"] == args.open), None)
+        if not row:
+            sys.exit("No session with that ID.")
+        open_session(row, args.terminal, args.dry_run)
         return
     rows = [r for r in rows
             if (not args.days or r["last_active"] >= time.time() - args.days * 86400)

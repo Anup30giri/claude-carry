@@ -101,6 +101,11 @@ class Case(unittest.TestCase):
         self.assertIn("--resume a", out)
         self.assertNotIn("RAN", self.run_tool("-n", "1", input="2\n").stdout)
 
+    def test_open_by_id(self):
+        self.session("abc")
+        self.assertIn("--desktop --resume abc", self.run_tool("--open", "abc").stdout)
+        self.assertIn("No session", self.run_tool("--open", "ab").stderr)
+
     def test_labels_come_before_the_title(self):
         self.session("a", account="new", title="My title", error="You've hit your 5-hour limit")
         self.assertRegex(self.run_tool("--list").stdout, r"\[here, limit\] My title  \(my shop\)")

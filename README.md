@@ -27,6 +27,17 @@ From a copy of this repository:
 
 This copies one file to `~/.local/bin/claude-carry`. To uninstall, delete that file.
 
+### Let Claude remember it for you
+
+```bash
+./install.sh --skill
+```
+
+This also adds a skill to `~/.claude/skills/claude-carry`, for every project. In a new
+session, say "I hit my limit, continue my checkout session" or type `/claude-carry`.
+Claude finds the session and opens it, or gives you the command to run. To remove the
+skill, delete that folder.
+
 ## Use
 
 1. Switch accounts in the desktop app.
@@ -57,6 +68,7 @@ stopped at a usage limit.
 | `--limited` | Only sessions that stopped at a usage limit |
 | `--elsewhere` | Hide sessions the current account already lists |
 | `--archived` | Include archived sessions |
+| `--open ID` | Open one session by its ID, without the picker |
 | `--terminal` | Continue in the terminal, not the desktop app |
 | `--no-fzf` | Use the numbered list even if fzf is installed |
 | `--dry-run` | Print the command instead of running it |
